@@ -303,9 +303,39 @@ app.post('/api/siat/hack-etapa3-massive', async (req, res) => {
 
 
 // ==========================================================
-// SERVICIO DE DESPACHO DE CORREOS SMTP (cPanel Webmail)
+// SERVICIO DE DESPACHO DE CORREOS SMTP (cPanel Webmail & Gmail)
 // ==========================================================
+const formatSmtpError = (error, host, user, isGmail) => {
+    const rawMsg = error?.message || String(error);
+    const code = error?.code || '';
+
+    if (rawMsg.includes('535') || rawMsg.includes('Username and Password not accepted') || rawMsg.includes('BadCredentials') || code === 'EAUTH') {
+        if (isGmail) {
+            return `Error de autenticación con Gmail (535): Google rechazó las credenciales de "${user}". Recuerde que Gmail exige una "Contraseña de Aplicación" de 16 caracteres (Seguridad > Verificación en 2 pasos > Contraseñas de aplicaciones en su cuenta Google). No ingrese su contraseña habitual de inicio de sesión.`;
+        }
+        return `Error de autenticación SMTP (535): El usuario "${user}" o la contraseña no fueron aceptados por el servidor (${host}). Verifique sus credenciales.`;
+    }
+
+    if (code === 'ETIMEDOUT' || rawMsg.includes('ETIMEDOUT') || rawMsg.includes('greeting timeout') || rawMsg.includes('socket timeout')) {
+        return `Tiempo de espera agotado al conectar con el servidor de correo (${host}). Verifique que el host y puerto sean accesibles.`;
+    }
+
+    if (code === 'ECONNREFUSED' || rawMsg.includes('ECONNREFUSED')) {
+        return `Conexión rechazada por el servidor de correo (${host}). Asegúrese de que el servidor y el puerto configurados sean correctos.`;
+    }
+
+    if (code === 'ENOTFOUND' || rawMsg.includes('getaddrinfo ENOTFOUND')) {
+        return `No se encontró el servidor de correo (${host}). Verifique el nombre del host SMTP.`;
+    }
+
+    return `Error en el servidor de correo (${host}): ${rawMsg}`;
+};
+
 app.post('/api/send-document-email', async (req, res) => {
+    let host = 'mail.servicontable13.com';
+    let user = 'oficina@servicontable13.com';
+    let isGmail = false;
+
     try {
         const {
             to,
@@ -321,11 +351,11 @@ app.post('/api/send-document-email', async (req, res) => {
             return res.status(400).json({ success: false, message: 'El correo destinatario es obligatorio.' });
         }
 
-        const host = smtpConfig?.host || process.env.SMTP_HOST || 'mail.servicontable13.com';
+        host = (smtpConfig?.host || process.env.SMTP_HOST || 'mail.servicontable13.com').trim();
         const port = Number(smtpConfig?.port || process.env.SMTP_PORT || 465);
         const secure = port === 465 || smtpConfig?.secure === true || process.env.SMTP_SECURE === 'true';
-        const user = smtpConfig?.user || process.env.SMTP_USER || 'oficina@servicontable13.com';
-        const pass = smtpConfig?.pass || process.env.SMTP_PASS || 'Clientes@26*';
+        user = (smtpConfig?.user || process.env.SMTP_USER || 'oficina@servicontable13.com').trim();
+        let pass = (smtpConfig?.pass || process.env.SMTP_PASS || 'Clientes@26*').trim();
         const fromName = smtpConfig?.fromName || process.env.SMTP_FROM_NAME || 'CORINA ERP - Ventas';
 
         if (!pass) {
@@ -336,21 +366,38 @@ app.post('/api/send-document-email', async (req, res) => {
             });
         }
 
-        const transporter = nodemailer.createTransport({
+        isGmail = (smtpConfig?.provider === 'gmail') || 
+            host.toLowerCase().includes('gmail') || 
+            user.toLowerCase().includes('@gmail.com');
+
+        const cleanPass = isGmail ? pass.replace(/\s+/g, '') : pass;
+
+        const transportOptions = isGmail ? {
+            service: 'gmail',
+            auth: {
+                user: user,
+                pass: cleanPass
+            },
+            connectionTimeout: 15000,
+            greetingTimeout: 15000,
+            socketTimeout: 20000
+        } : {
             host: host,
             port: port,
             secure: secure,
             auth: {
                 user: user,
-                pass: pass
+                pass: cleanPass
             },
             tls: {
                 rejectUnauthorized: false
             },
-            connectionTimeout: 10000,
-            greetingTimeout: 10000,
-            socketTimeout: 15000
-        });
+            connectionTimeout: 15000,
+            greetingTimeout: 15000,
+            socketTimeout: 20000
+        };
+
+        const transporter = nodemailer.createTransport(transportOptions);
 
         const attachments = [];
         if (pdfBase64) {
@@ -387,7 +434,7 @@ app.post('/api/send-document-email', async (req, res) => {
         };
 
         const info = await transporter.sendMail(mailOptions);
-        console.log(`[SMTP cPanel] Correo enviado exitosamente a ${to}. MessageId: ${info.messageId}`);
+        console.log(`[SMTP] Correo enviado exitosamente a ${to} desde ${user}. MessageId: ${info.messageId}`);
 
         res.json({
             success: true,
@@ -395,43 +442,67 @@ app.post('/api/send-document-email', async (req, res) => {
             messageId: info.messageId
         });
     } catch (error) {
-        console.error('[SMTP cPanel Error]:', error);
+        console.error('[SMTP Error]:', error);
+        const detailedError = formatSmtpError(error, host, user, isGmail);
         res.status(500).json({
             success: false,
-            message: `Error al conectar con cPanel Webmail: ${error.message}`
+            message: detailedError
         });
     }
 });
 
 app.post('/api/test-smtp-connection', async (req, res) => {
+    let host = 'mail.servicontable13.com';
+    let user = 'oficina@servicontable13.com';
+    let isGmail = false;
+
     try {
-        const { host, port, secure, user, pass } = req.body;
+        const { host: reqHost, port, secure, user: reqUser, pass, provider } = req.body;
         const finalPort = Number(port || process.env.SMTP_PORT || 465);
         const finalSecure = finalPort === 465 || secure === true || process.env.SMTP_SECURE === 'true';
-        const finalUser = user || process.env.SMTP_USER || 'oficina@servicontable13.com';
-        const finalPass = pass || process.env.SMTP_PASS || 'Clientes@26*';
+        user = reqUser ? String(reqUser).trim() : (process.env.SMTP_USER || 'oficina@servicontable13.com');
+        let rawPass = pass ? String(pass).trim() : (process.env.SMTP_PASS || 'Clientes@26*');
+        host = reqHost ? String(reqHost).trim() : (process.env.SMTP_HOST || 'mail.servicontable13.com');
 
-        const transporter = nodemailer.createTransport({
-            host: host || process.env.SMTP_HOST || 'mail.servicontable13.com',
+        isGmail = provider === 'gmail' || host.toLowerCase().includes('gmail') || user.toLowerCase().includes('@gmail.com');
+        const cleanPass = isGmail ? rawPass.replace(/\s+/g, '') : rawPass;
+
+        const transportOptions = isGmail ? {
+            service: 'gmail',
+            auth: {
+                user: user,
+                pass: cleanPass
+            },
+            connectionTimeout: 15000,
+            greetingTimeout: 15000,
+            socketTimeout: 20000
+        } : {
+            host: host,
             port: finalPort,
             secure: finalSecure,
             auth: {
-                user: finalUser,
-                pass: finalPass
+                user: user,
+                pass: cleanPass
             },
             tls: {
                 rejectUnauthorized: false
             },
-            connectionTimeout: 8000,
-            greetingTimeout: 8000,
-            socketTimeout: 10000
-        });
+            connectionTimeout: 15000,
+            greetingTimeout: 15000,
+            socketTimeout: 20000
+        };
+
+        const transporter = nodemailer.createTransport(transportOptions);
 
         await transporter.verify();
-        res.json({ success: true, message: 'Conexión SMTP exitosa con el servidor cPanel.' });
+        res.json({ 
+            success: true, 
+            message: `¡Conexión exitosa con ${isGmail ? 'Gmail' : host}! Las credenciales de "${user}" son correctas.` 
+        });
     } catch (error) {
         console.error('[SMTP Test Error]:', error);
-        res.status(400).json({ success: false, message: error.message });
+        const detailedError = formatSmtpError(error, host, user, isGmail);
+        res.status(400).json({ success: false, message: detailedError });
     }
 });
 
