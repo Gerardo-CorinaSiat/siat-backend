@@ -378,9 +378,9 @@ app.post('/api/send-document-email', async (req, res) => {
                 user: user,
                 pass: cleanPass
             },
-            connectionTimeout: 15000,
-            greetingTimeout: 15000,
-            socketTimeout: 20000
+            connectionTimeout: 30000,
+            greetingTimeout: 30000,
+            socketTimeout: 90000
         } : {
             host: host,
             port: port,
@@ -392,9 +392,9 @@ app.post('/api/send-document-email', async (req, res) => {
             tls: {
                 rejectUnauthorized: false
             },
-            connectionTimeout: 15000,
-            greetingTimeout: 15000,
-            socketTimeout: 20000
+            connectionTimeout: 30000,
+            greetingTimeout: 30000,
+            socketTimeout: 90000
         };
 
         const transporter = nodemailer.createTransport(transportOptions);
